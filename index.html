@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-yVBhl8r4CaB1tt7h2g02+xnacVj/6KiOewyWxdhiPJk=' 'sha256-f4ObLUaIuEXBBev10vmAMHX5HqD+cr2qwXbDoE3T0sE=' 'sha256-Ve4sn019oWLOKZhGv6YyAityQzpRpvfEA7c2b0ne6vE=' 'sha256-2gUsweKcEpPnQw5qHQKl1ozGE2sSjKnpyq7JKskK2Os='; style-src 'sha256-ce6nQLtICZq7+ESjdGrp4lXk+4A9zuoImOKum2TuoV0='; img-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>NPS Data Team Form Tool</title>
 <style>
@@ -90,7 +90,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   'use strict';
   var W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   var PROF = 80, NI = 50; // Mastery Connect default bands
-  var TOOL_VERSION = '0.1 (pilot draft)';
+  var TOOL_VERSION = '0.1.1 (pilot draft, security hardening)';
 
   var $ = function (id) { return document.getElementById(id); };
   var state = { data: null, fileName: '' };
@@ -99,13 +99,19 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
   // ---------- text cleanup ----------
   var MOJI = [['â€“', '–'], ['â€”', '—'], ['â€™', '’'], ['â€˜', '‘'], ['â€œ', '“'], ['â€\u009d', '”'], ['â€¦', '…'], ['Ã©', 'é'], ['Â ', ' ']];
+  // Characters XML 1.0 does not allow. Left in, they make Word reject the file as unreadable.
+  var BAD_XML = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g;
+  function xmlSafe(v) { return String(v).replace(BAD_XML, ''); }
   function clean(v) {
     if (v === null || v === undefined) return '';
-    var s = String(v);
+    var s = xmlSafe(v);
     MOJI.forEach(function (p) { s = s.split(p[0]).join(p[1]); });
     s = s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
     return s.replace(/\s+/g, ' ').trim();
   }
+  // Lookup tables keyed by values from the export (teacher names, standards, answers) must not
+  // inherit from Object.prototype, or a value like "__proto__" would write onto every object.
+  function dict() { return Object.create(null); }
   function isTrue(v) { return v === true || /^(true|yes|y|1)$/i.test(String(v).trim()); }
   function blankAnswer(v) { return v === null || v === undefined || /^[,\s]*$/.test(String(v)); }
   function pct(n, d) { return d ? Math.round(100 * n / d) : 0; }
@@ -124,7 +130,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     if (missing.length || !nq) throw new Error('This does not look like a Mastery Connect student-level export. Missing: ' + (missing.join(', ') || 'question columns'));
 
     var all = rows.slice(1).filter(function (r) { return r && r.some(function (v) { return v !== null && v !== undefined && v !== ''; }); })
-      .map(function (r) { var o = {}; h.forEach(function (c, i) { o[c] = r[i] === undefined ? null : r[i]; }); return o; });
+      .map(function (r) { var o = dict(); h.forEach(function (c, i) { o[c] = r[i] === undefined ? null : r[i]; }); return o; });
     var hasStatus = h.indexOf('student_status') >= 0;
     var archived = hasStatus ? all.filter(function (s) { return String(s.student_status).toLowerCase() === 'archived'; }).length : 0;
     var studs = hasStatus ? all.filter(function (s) { return String(s.student_status).toLowerCase() !== 'archived'; }) : all;
@@ -154,9 +160,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     var qs = [];
     for (var q = 1; q <= nq; q++) {
       var p = 'question_' + q + '_';
-      var std = '', keyCounts = {};
-      var earned = 0, possible = 0, correctN = 0, ansCounts = {}, wrongCounts = {}, correctAnsCounts = {}, recorded = 0;
-      var swdE = 0, swdP = 0, byT = {}, profE = 0, profP = 0, nonE = 0, nonP = 0;
+      var std = '', keyCounts = dict();
+      var earned = 0, possible = 0, correctN = 0, ansCounts = dict(), wrongCounts = dict(), correctAnsCounts = dict(), recorded = 0;
+      var swdE = 0, swdP = 0, byT = dict(), profE = 0, profP = 0, nonE = 0, nonP = 0;
       tested.forEach(function (s) {
         if (!std && s[p + 'standard']) std = clean(s[p + 'standard']);
         var k = s[p + 'correct_answer']; if (!blankAnswer(k)) { k = clean(k); keyCounts[k] = (keyCounts[k] || 0) + 1; }
@@ -205,7 +211,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     }
 
     // teachers
-    var tnames = {}; studs.forEach(function (s) { tnames[s._teacher] = 1; });
+    var tnames = dict(); studs.forEach(function (s) { tnames[s._teacher] = 1; });
     var teachers = Object.keys(tnames).sort(function (a, b) { return lastName(a).localeCompare(lastName(b)) || a.localeCompare(b); });
     function summarize(list) {
       var t = list.filter(function (s) { return s._tested; });
@@ -221,13 +227,13 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       return { name: t, c: c, qp: qp, n: tt.length };
     });
     var groupOrder = ['White', 'Black', 'Hispanic', 'Asian', 'Native', 'Pacific Islander', '2 or More Race', 'Unknown'];
-    var groups = {};
+    var groups = dict();
     groupOrder.forEach(function (g) { groups[g] = summarize(studs.filter(function (s) { return s._group === g; })); });
     var swd = summarize(studs.filter(function (s) { return s._swd; }));
     var total = summarize(studs);
 
     // standards
-    var stds = {};
+    var stds = dict();
     qs.forEach(function (x) {
       var o = stds[x.std] || (stds[x.std] = { std: x.std, qs: [], e: 0, p: 0, eAll: 0, pAll: 0 });
       o.qs.push(x.q);
@@ -240,7 +246,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     // dates, names
     var dates = tested.map(function (s) { return s.created_at instanceof Date ? s.created_at : null; }).filter(Boolean).sort(function (a, b) { return a - b; });
     var assess = clean((studs[0] || {}).assessment_name);
-    var courses = {};
+    var courses = dict();
     studs.forEach(function (s) { var sec = clean(s.section || s.tracker); if (sec) courses[sec.replace(/\s*-\s*P\d+\s*-.*$/i, '').trim()] = 1; });
     var unitM = /\bU(\d+)\b/i.exec(assess);
     var topicM = /[–—-]\s*([^–—-]+)$/.exec(assess);
@@ -279,7 +285,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     } else if (bold) { var rp2 = wEl(doc, 'rPr'); rp2.appendChild(wEl(doc, 'b')); r.appendChild(rp2); }
     String(text).split('\n').forEach(function (line, i) {
       if (i) r.appendChild(wEl(doc, 'br'));
-      var t = wEl(doc, 't'); t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); t.textContent = line; r.appendChild(t);
+      var t = wEl(doc, 't'); t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); t.textContent = xmlSafe(line); r.appendChild(t);
     });
     return r;
   }
@@ -311,7 +317,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     if (rPr && kids(rPr, 'b').length) { var rp = kids(r, 'rPr')[0]; rp.appendChild(wEl(doc, 'b')); }
     p.appendChild(r);
   }
-  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  function esc(s) { return xmlSafe(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function runX(text, o) {
     o = o || {};
     var rpr = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/>' + (o.b ? '<w:b/>' : '') + (o.i ? '<w:i/>' : '') + '<w:sz w:val="' + (o.sz || 18) + '"/><w:szCs w:val="' + (o.sz || 18) + '"/></w:rPr>';
